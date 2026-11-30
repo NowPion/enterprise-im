@@ -1,0 +1,8 @@
+.DS_Store
+bin/
+uploads/
+*.test
+coverage.out
+coverage/
+.env
+.env.*
