@@ -94,9 +94,60 @@ Enterprise IM 是一个前后端分离的企业级即时通讯系统，包含完
 
 ---
 
-## 本地运行指南
+## 快速启动（Docker Compose 一键冷启动，推荐）
 
-前端通过 Vite 开发代理连接真实 Go 后端，运行完整系统需要同时启动 **MySQL 8.0**、**Redis 7**、**Go 后端** 与 **Vue 前端**。
+项目已内置完整的 Docker Compose 编排（[docker-compose.yml](docker-compose.yml)），一键拉起 `mysql`、`redis`、`backend`、`frontend`（Nginx 反代）四个服务：
+
+### 1. 一键启动
+
+```bash
+docker compose up -d --build
+# 或使用 Makefile 快捷命令
+make docker-up
+```
+
+等待 4 个容器均变为 `healthy` 后即可访问：
+
+- **Web 入口（唯一对外暴露端口）**：`http://127.0.0.1/`（默认宿主机端口 `FRONTEND_PORT=80`）
+- **后端健康探活（经 Nginx 反代）**：`curl -s http://127.0.0.1/healthz`（返回 HTTP 200 及 `"status":"ok","mysql":"ok","redis":"ok"`）
+
+> 若宿主机 80 端口已被占用，可通过环境变量改绑端口，例如：
+> `FRONTEND_PORT=8080 CORS_ALLOWED_ORIGINS="http://127.0.0.1:8080,http://localhost:8080" docker compose up -d --build`
+> （注意避免与本机旧后端预览进程端口冲突）。
+
+### 2. 服务拓扑与端口策略
+
+| 服务 | 构建 / 镜像 | 容器内职责 | 宿主机端口 |
+| --- | --- | --- | --- |
+| `mysql` | `mysql:8.0` | 自动导入 [deploy/mysql/init.sql](deploy/mysql/init.sql) 建库建表（12 张表与本地管理员种子），持久化至 `mysql_data` 卷 | 不对宿主机暴露（仅 compose 内网） |
+| `redis` | `redis:7` | 开启 `--appendonly yes` AOF 持久化与 `--requirepass` 鉴权，持久化至 `redis_data` 卷 | 不对宿主机暴露（仅 compose 内网） |
+| `backend` | [backend/Dockerfile](backend/Dockerfile)（Go 1.26 多阶段构建） | 等待 `mysql` & `redis` 均 `healthy` 后启动，监听 `:8080`，上传目录 `/app/uploads` 挂载 `uploads_data` 卷 | 不对宿主机暴露（仅 compose 内网） |
+| `frontend` | [frontend/Dockerfile](frontend/Dockerfile)（Node 22 构建 + Nginx 1.27 Alpine） | 托管 Vue 3 静态产物，并通过 [deploy/nginx/default.conf](deploy/nginx/default.conf) 统一同源反代 `/api/`、`/uploads`、`/ws`（含 WebSocket `Upgrade`/`Connection` 头与 120s 读超时）及 `/healthz` | `80`（可通过 `FRONTEND_PORT` 覆盖） |
+
+### 3. 环境变量、上传卷与默认账号
+
+- **默认本地演示配置**：直接执行 `docker compose up -d --build` 时，`docker-compose.yml` 会为本地演示自动提供可用的默认环境变量，无需手动复制 `.env`。
+- **自定义配置与生产注意事项**：可参考 [.env.example](.env.example) 执行 `cp .env.example .env` 后按需修改：
+  - `docker-compose.yml` 会固定容器内依赖地址（`MYSQL_HOST=mysql`、`REDIS_ADDR=redis:6379`、`UPLOAD_DIR=/app/uploads`），避免被宿主机本地开发的 `127.0.0.1` 变量覆盖。
+  - **生产环境部署前（`APP_ENV=production`）务必修改**：将 `MYSQL_PASSWORD`、`REDIS_PASSWORD` 替换为高强度随机口令，将 `JWT_SECRET` 替换为 32 字节以上的强随机密钥（`APP_ENV=production` 会拒绝含 `replace-with` / `change-me` 等占位符的密钥），并将 `CORS_ALLOWED_ORIGINS` 收敛为实际对外访问域名。**严禁将 `.env` 或真实密钥提交到仓库。**
+- **上传文件持久化**：上传的图片、缩略图、普通文件、语音与头像均存储在命名卷 `uploads_data`（容器内 `/app/uploads`），重建容器不会丢失。
+- **默认本地开发管理员**：用户名为 `admin`，密码与前端 E2E 默认配置相同，详见 [frontend/e2e/helpers/env.ts](frontend/e2e/helpers/env.ts) 中的 `getAdminCredentials()`。生产环境部署后请立即修改管理员密码。
+
+### 4. 查看状态、重建与关闭
+
+```bash
+make docker-ps      # 查看四个容器健康状态（docker compose ps）
+make docker-logs    # 查看最近日志（docker compose logs -f --tail=100）
+make docker-build   # 仅重新构建前后端镜像（docker compose build）
+make docker-down    # 停止并移除容器，保留 mysql_data / redis_data / uploads_data 数据卷
+docker compose down -v  # 停止容器并清空全部持久化数据卷（谨慎执行）
+```
+
+---
+
+## 本地开发启动（Go + Vite）
+
+如需在宿主机直接运行源码进行前后端热更新开发，前端通过 Vite 开发代理连接本地 Go 后端，需同时启动 **MySQL 8.0**、**Redis 7**、**Go 后端** 与 **Vue 前端**。
 
 ### 1. 环境准备
 
@@ -186,7 +237,14 @@ npm run dev
 ## 常用测试与校验命令
 
 ```bash
-# 后端单元测试与竞态检测（依赖 live MySQL/Redis 的用例需先导出 MYSQL_PASSWORD / REDIS_PASSWORD）
+# Docker Compose 部署快捷命令
+make docker-up
+make docker-ps
+make docker-logs
+make docker-down
+
+# 后端构建、单元测试与竞态检测（依赖 live MySQL/Redis 的用例需先导出 MYSQL_PASSWORD / REDIS_PASSWORD）
+make build
 make test
 make test-race
 
@@ -195,8 +253,8 @@ cd frontend
 npm run typecheck
 npm test
 
-# 前端 Playwright 端到端测试（需后端与前端均已启动）
-npm run test:e2e
+# 前端 Playwright 端到端测试（可指向 Docker Compose 入口 http://127.0.0.1 或本地 Vite）
+PLAYWRIGHT_BASE_URL=http://127.0.0.1 IM_BACKEND_ORIGIN=http://127.0.0.1 npm run test:e2e
 ```
 
 ---
@@ -205,22 +263,29 @@ npm run test:e2e
 
 ```text
 .
-├── .env.example          # 环境变量模板（无真实密钥）
-├── Makefile              # 后端构建、测试与运行快捷命令
-├── PROGRESS.md           # 阶段开发进度与自检记录
-├── PROJECT_GOALS.md      # 项目目标与一期技术基线规范
-├── backend/              # Go + Gin 后端服务源码与测试
-│   ├── cmd/server/       # 服务入口与优雅停机编排
-│   ├── configs/          # 默认 YAML 配置
-│   ├── internal/         # api / controller / service / repository / model / ws / mq / pkg
-│   └── tests/            # 集成测试
-├── deploy/mysql/         # MySQL 8.0 初始化建表脚本（init.sql）
-├── docs/                 # 架构、API、ER 图、联调记录与界面截图
-├── frontend/             # Vue 3 + TypeScript + Element Plus 客户端
-│   ├── e2e/              # Playwright E2E 测试套件
-│   ├── src/              # 页面视图、组件、Pinia Stores、Router 与 WSClient
-│   └── tests/            # Vitest 单元测试
-└── scripts/              # 联调启动脚本（stage9-stack.sh）
+├── .env.example                  # 环境变量模板（无真实密钥）
+├── Makefile                      # 后端构建/测试与 Docker Compose 快捷命令
+├── PROGRESS.md                   # 阶段开发进度与自检记录
+├── PROJECT_GOALS.md              # 项目目标与一期技术基线规范
+├── docker-compose.yml            # 一键启动 4 服务编排（mysql/redis/backend/frontend）
+├── backend/                      # Go + Gin 后端服务源码与测试
+│   ├── Dockerfile                # Go 1.26 多阶段构建镜像
+│   ├── cmd/
+│   │   ├── server/               # 服务入口与优雅停机编排
+│   │   └── loadtest/             # 1000+ WS 客户端并发压测工具
+│   ├── configs/                  # 默认 YAML 配置
+│   ├── internal/                 # api / controller / service / repository / model / ws / mq / pkg
+│   └── tests/                    # 集成测试
+├── deploy/
+│   ├── mysql/init.sql            # MySQL 8.0 初始化建表脚本（12 张表与本地管理员种子）
+│   └── nginx/default.conf        # Nginx 静态托管与 /api、/uploads、/ws、/healthz 反代配置
+├── docs/                         # 架构、API、ER 图、压测报告、联调记录与界面截图
+├── frontend/                     # Vue 3 + TypeScript + Element Plus 客户端
+│   ├── Dockerfile                # Node 22 构建 + Nginx 1.27 Alpine 多阶段镜像
+│   ├── e2e/                      # Playwright E2E 测试套件
+│   ├── src/                      # 页面视图、组件、Pinia Stores、Router 与 WSClient
+│   └── tests/                    # Vitest 单元测试
+└── scripts/                      # 联调启动脚本（stage9-stack.sh）
 ```
 
 ---
@@ -230,6 +295,7 @@ npm run test:e2e
 - [系统架构与消息可靠性设计](docs/architecture.md)
 - [REST API 与 WebSocket 协议文档](docs/api.md)
 - [数据库设计与 ER 图](docs/er-diagram.md)
+- [测试与千级并发压测报告](docs/test-report.md)
 - [项目目标与技术方案基线](PROJECT_GOALS.md)
 - [开发进度与阶段自检记录](PROGRESS.md)
 - 第九阶段全链路联调记录：[社交与好友](docs/stage9/social.md) · [聊天与群组](docs/stage9/chat.md) · [断线重连补偿](docs/stage9/reconnect.md) · [管理后台与监管](docs/stage9/admin.md)

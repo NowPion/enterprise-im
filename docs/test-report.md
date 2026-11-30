@@ -202,4 +202,4 @@ export LOG_LEVEL=warn
 
 - **集成分支**：`agent/stage10-integration`（由 `main` `e5a9069` 分出后，依次 `--no-ff` 合入上述三个作者分支）。
 - **合入范围**：30 个文件，+5270 / −139。作者分支之间文件无重叠。
-- **尚未合入 `main`，也未向远程推送。** 第 11 阶段（Docker 部署与完整文档）未开始。
+- **后续更新**：上述第十阶段集成已合入 `main`（`f70497a`），第十一阶段 Docker Compose 一键部署与完整浏览器验收见 [PROGRESS.md](../PROGRESS.md)。

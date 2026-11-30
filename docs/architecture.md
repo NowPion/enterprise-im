@@ -6,10 +6,10 @@
 
 ```mermaid
 flowchart TD
-    UI["Vue 3 / TypeScript · Axios 与 WSClient"] -->|HTTPS / WSS| NG["frontend · Nginx"]
-    NG -->|REST /api/v1| API["Go 1.22+ / Gin · Middleware 与 Controller"]
+    UI["Vue 3 / TypeScript · Axios 与 WSClient"] -->|HTTP/HTTPS · WS/WSS| NG["frontend · Nginx"]
+    NG -->|REST /api/v1| API["Go 1.26 / Gin · Middleware 与 Controller"]
     NG -->|Upgrade /ws| HUB["分片 WebSocket Hub · readPump 与 writePump"]
-    NG -->|GET /uploads| FILE["受权文件访问与本地存储"]
+    NG -->|Proxy /uploads| FILE["受权文件访问与本地存储"]
     API --> SVC["Service · 认证、好友、会话、消息、群与管理"]
     HUB -->|入站命令| SVC
     SVC --> REPO["Repository · GORM 事务与 Redis 客户端"]
@@ -29,7 +29,7 @@ flowchart TD
 | WebSocket Hub | 使用 gorilla/websocket，按 user_id 分 64 片，各片的 sync.RWMutex 保护用户到多条连接的映射。连接身份绑定 user_id、session_id、device_id、node_id、conn_id，支持同一设备多标签页共享 session_id 并发建连。持锁取快照后释放，再向连接投递。 |
 | 单条连接 | readPump 唯一读取，writePump 唯一写入帧并设置写期限。每端有容量 256 的有界发送队列。队满即注销慢端并触发重连补偿。注销按 conn_id 只执行一次，通过取消信号结束泵，避免向已关闭通道发送，并禁止旧连接注销新连接租约。 |
 | Redis Streams 消费者 | `im-msg-persist` 消费组仅执行提交后补偿（如 Stream 生产补投、大群回执初始化/离线补偿索引与失败重试），不再重复执行主发送落库事务。各 Hub 的投递组将已提交的会话序列分发到本机连接，事件组分发回执、好友和群变更、撤回及下线。工作进程位于 backend 内。 |
-| 上传与下载 | 后端经 `/api/v1/uploads` 校验实际文件、生成 `asset_id` 与元数据，图片生成缩略图，语音解析时长，原件、衍生图与元数据就绪后返回引用。公开或受权头像/媒体经 `/api/v1/uploads/{asset_id}/download` 或 Nginx 内部受权反代 `/uploads` 输出，禁止绕过鉴权暴露本地磁盘路径。 |
+| 上传与下载 | 后端经 `/api/v1/uploads` 校验实际文件、生成 `asset_id` 与元数据，图片生成缩略图，语音解析时长，原件、衍生图与元数据就绪后返回引用。公开或受权头像/媒体统一经 `/api/v1/uploads/{asset_id}/download` 受权输出，Nginx 同步将 `/api/` 与 `/uploads` 前缀反代至 `backend:8080`，禁止绕过鉴权暴露本地磁盘路径。 |
 
 ### 客户端与重连
 
@@ -123,8 +123,12 @@ sequenceDiagram
 
 ### 部署、生命周期与验收
 
-`docker compose up -d --build` 是一键冷启动入口。mysql 使用 MySQL 8.0、utf8mb4、数据卷、初始化脚本 deploy/mysql/init.sql 与健康检查；redis 使用 Redis 7、AOF、数据卷与健康检查。backend 由 Go 多阶段镜像构建，等待两项健康检查通过，挂载 uploads/。frontend 在 Node 构建阶段产生 Vue 静态资源，由 Nginx 托管并支持前端路由回退，向后端反代 `/api`、受权静态媒体前缀 `/uploads` 与带 Upgrade、Connection 头的 `/ws`。Nginx 读超时长于心跳失效期。
+`docker compose up -d --build` 是一键冷启动入口（编排配置见 [docker-compose.yml](../docker-compose.yml)）：
+- `mysql`（`mysql:8.0`）启用 `utf8mb4` / `utf8mb4_0900_ai_ci` 与 UTC 时区，持久化至 `mysql_data` 卷，首次初始化自动执行 [deploy/mysql/init.sql](../deploy/mysql/init.sql)，并通过 `mysqladmin ping` 健康检查；仅保留 compose 内网访问，不向宿主机暴露 `3306`。
+- `redis`（`redis:7`）开启 `--appendonly yes` AOF 持久化与 `--requirepass` 鉴权，持久化至 `redis_data` 卷，并通过带鉴权的 `redis-cli ping` 健康检查；仅保留 compose 内网访问，不向宿主机暴露 `6379`。
+- `backend` 由 [backend/Dockerfile](../backend/Dockerfile)（`golang:1.26-alpine` 编译 + `alpine:3.21` 非 root `appuser` 运行）多阶段构建，等待 `mysql` 与 `redis` 均 `healthy` 后启动，挂载 `uploads_data` 卷至 `/app/uploads`，监听 `:8080` 且仅在 compose 内网开放。
+- `frontend` 由 [frontend/Dockerfile](../frontend/Dockerfile)（`node:22-alpine` 执行 `vue-tsc --noEmit && vite build` + `nginx:1.27-alpine`）多阶段构建，通过 [deploy/nginx/default.conf](../deploy/nginx/default.conf) 托管静态产物并支持 Vue Router history 回退；统一将 `/api/`、`/uploads`、`/healthz` 与带 `Upgrade` / `Connection` 头的 `/ws` 同源反代至 `backend:8080`。Nginx 配置 `client_max_body_size 64m` 以匹配后端单文件 50 MiB 上限，`/ws` 配置 `proxy_read_timeout 120s`（长于后端 `WS_HEARTBEAT_TIMEOUT=75s`），并仅将 `${FRONTEND_PORT:-80}:80` 发布到宿主机。
 
-backend 从 config.yaml 读取配置，环境变量覆盖，开发与生产区分数据库连接、密钥、允许的 Origin、上传卷和 Snowflake 节点号。HTTP 与 WS 日志用 log/slog 记录 request_id、user_id、latency_ms、结果码，脱敏认证头及握手凭证。免鉴权健康检查端点 `GET /healthz` 实际探测 MySQL 和 Redis；后台监控汇总有效连接租约、连接总数、最近一分钟提交消息数、各消费组 lag 与 Pending、Go Runtime 内存和 goroutine 数。
+`backend` 默认读取 [backend/configs/config.yaml](../backend/configs/config.yaml) 并通过环境变量覆盖敏感项与运行参数（如 `MYSQL_HOST`、`MYSQL_PASSWORD`、`REDIS_ADDR`、`REDIS_PASSWORD`、`JWT_SECRET`、`UPLOAD_DIR`、`CORS_ALLOWED_ORIGINS`、`SNOWFLAKE_NODE_ID` 等）。HTTP 与 WS 日志使用 `log/slog` 记录 `request_id`、`user_id`、`latency_ms`、结果码，脱敏认证头及握手凭证。免鉴权健康检查端点 `GET /healthz`（可直接访问后端或经 Nginx 入口 `/healthz` 代理访问）实际探测 MySQL 和 Redis；后台监控汇总有效连接租约、连接总数、最近一分钟提交消息数、各消费组 lag 与 Pending、Go Runtime 内存和 goroutine 数。
 
 收到 SIGINT/SIGTERM 后停止接入新请求，向现有连接发停服通知并关闭，停止领取新任务，限时排空在途 HTTP 与消费者，最后关闭 MySQL 和 Redis。未确认的 Stream 条目留给下次认领。后续联调按注册、多端登录、互加好友、单群聊、媒体、撤回、重连、后台禁用的真实路径验收。压测使用 1000 个真实 WS 客户端，核对连续有序、零丢失、应用消息零重复和断开后两项在线计数归零；分片 Hub 另经 go test -race 检验。
