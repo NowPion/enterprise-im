@@ -14,3 +14,7 @@ node_modules/
 coverage/
 coverage.out
 *.test
+
+# Internal planning files (kept locally, excluded from Git)
+/PROGRESS.md
+/PROJECT_GOALS.md
