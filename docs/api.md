@@ -4,7 +4,7 @@ REST 管理账号、好友、会话、文件与群。发送消息使用 WebSocke
 
 ## HTTP 通则
 
-下表列出完整路径。生产入口使用同源 HTTPS/WSS。除文件字节和 WebSocket 升级外，HTTP 成功与失败均返回 `application/json`，并在 `X-Request-ID` 返回与信封一致的服务端追踪 ID。创建资源返回 201，其余成功写入和查询返回 200，有效的空结果使用 `data: null` 或空数组。
+下表列出完整路径。浏览器默认访问前端同源入口（Docker Compose 下为 Nginx `http://127.0.0.1/`，由其反代 `/api/`、`/uploads`、`/ws` 与 `/healthz` 至内部 `backend:8080`；生产环境可在前置 TLS 层升级为同源 HTTPS/WSS）。除文件字节和 WebSocket 升级外，HTTP 成功与失败均返回 `application/json`，并在 `X-Request-ID` 返回与信封一致的服务端追踪 ID。创建资源返回 201，其余成功写入和查询返回 200，有效的空结果使用 `data: null` 或空数组。
 
 ```json
 {
@@ -33,7 +33,7 @@ REST 管理账号、好友、会话、文件与群。发送消息使用 WebSocke
 | `Conversation` | `id, type, peer, group_id, title, avatar_url, last_msg_id, last_seq, last_msg_preview, last_msg_at, last_delivered_seq, last_read_seq, unread_count, is_pinned, is_muted, is_visible, can_send`。single 填对端 User，group 填 group_id，另一项为 null。末消息字段描述全会话，两个水位和偏好属于当前用户。 |
 | `Group / GroupMember` | 群含 `id, conversation_id, name, avatar_url, announcement, owner_id, status, member_count, max_members`，status 取 active 或 disbanded。成员含 `user_id, nickname, avatar_url, nickname_in_group, role, online, joined_at`，群角色取 owner、admin、member。 |
 | `Message` | `msg_id, client_msg_id, conversation_id, seq, sender_id, msg_type, content, extra, status, created_at, recalled_at`。普通行 status 为 normal，撤回后的原行为 recalled，recalled_at 为服务端时间。单聊中发送者的历史消息另带 `delivery_status`，可取 sent、delivered、read。群按成员水位查询回执。 |
-| `Asset` | `asset_id, purpose, url, filename, mime, size_bytes`。图片与头像另含 `width, height, thumbnail_url`，语音另含 `duration_ms`。`url` 为同源受权资源路径（`/api/v1/uploads/{asset_id}/download` 或经后端鉴权反代的 `/uploads/...` 路径），`size_bytes` 表示原件字节数。 |
+| `Asset` | `asset_id, purpose, url, filename, mime, size_bytes`。图片与头像另含 `width, height, thumbnail_url`，语音另含 `duration_ms`。`url` 为同源受权下载路径 `/api/v1/uploads/{asset_id}/download`（Nginx 同时将 `/uploads` 前缀反代至后端以兼容开发环境代理约定），`size_bytes` 表示原件字节数。 |
 
 ## REST 接口
 
@@ -143,7 +143,7 @@ HTTP 消息发送和 WS `msg.send` 共用 `(sender_id, client_msg_id)` 唯一约
 
 | 方法 | 路径 | 鉴权 | 请求 | 成功 data |
 | --- | --- | --- | --- | --- |
-| GET | `/healthz` | 公开（免鉴权，供 Docker `healthcheck` 与探针调用） | 无 | `{status: "ok", mysql: "ok", redis: "ok", timestamp}`；MySQL 或 Redis 探活失败时返回 HTTP 503 与业务错误码 `19001` / `19002` |
+| GET | `/healthz` | 公开（免鉴权，供容器 `healthcheck`、探针及 Nginx `/healthz` 反代调用） | 无 | `{status: "ok", mysql: "ok", redis: "ok", timestamp}`；MySQL 或 Redis 探活失败时返回 HTTP 503 与业务错误码 `19001` / `19002` |
 
 ## HTTP 错误处理
 
