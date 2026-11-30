@@ -121,3 +121,22 @@
 - **前端**（`agent/stage10-frontend-tests`：`f2aa307`）：`npx vitest run` 7 文件 45 / 45 通过，`npx vue-tsc --noEmit` 通过。覆盖 Store 增量更新、WSClient 重连、未读数与群管。
 - **压测**（`agent/stage10-loadtest`：`03a3cc1`、`3b6b9a5`、`d7f41ba`）：新增 `backend/cmd/loadtest`。隔离实例 `:8088` 上第二轮 1000 真实用户 / 1000 条 WS 长连接通过（发送 4000、推送 44000，丢失 / 重复 / 乱序均为 0，断连后 153ms 归零）。第一轮默认连接池与突发发送失败（227 次异常断开，丢包约 25%）。未修改压测目标预览栈 `:8080` / `:5173`。
 - **报告**：[docs/test-report.md](docs/test-report.md)。第 11 阶段未开始。
+
+
+## 十一、第十一阶段进展（Docker 部署与完整文档）· 2026-11-30
+
+- **基线与分支**：基于 `main`（`f70497a`）在 `agent/stage11-deploy` 分支完成，未合入 `main` 且未推送。
+- **部署交付物**：
+  - 新增 [docker-compose.yml](docker-compose.yml)：编排 `mysql`（`mysql:8.0`，挂载 `deploy/mysql/init.sql` 与 `mysql_data` 卷，UTC 时区与健康检查）、`redis`（`redis:7`，开启 `--appendonly yes` 与 `--requirepass`，鉴权健康检查与 `redis_data` 卷）、`backend`（等待两项依赖 `healthy` 后启动，挂载 `uploads_data` 至 `/app/uploads`）与 `frontend`（唯一对外发布 `${FRONTEND_PORT:-80}:80`）。`mysql`、`redis`、`backend` 均不向宿主机暴露端口，避免与本机既有容器或开发预览端口冲突。
+  - 新增 [backend/Dockerfile](backend/Dockerfile)（`golang:1.26-alpine` 编译 + `alpine:3.21` 非 root `appuser` 运行的多阶段镜像）、[frontend/Dockerfile](frontend/Dockerfile)（`node:22-alpine` 执行 `vue-tsc --noEmit && vite build` + `nginx:1.27-alpine` 静态托管）及对应 `.dockerignore`。
+  - 新增 [deploy/nginx/default.conf](deploy/nginx/default.conf)：托管 Vue 3 SPA（history 回退），统一反代 `/api/`、`/uploads`、`/healthz` 与带 `Upgrade`/`Connection` 头的 `/ws`（`proxy_read_timeout 120s` > `WS_HEARTBEAT_TIMEOUT=75s`），设置 `client_max_body_size 64m` 匹配后端单文件 50 MiB 上限。
+  - 更新 [Makefile](Makefile)（新增 `docker-up`、`docker-down`、`docker-build`、`docker-ps`、`docker-logs`）与 [.env.example](.env.example)（补充 `FRONTEND_PORT` 与容器内变量覆盖说明，无真实密钥）。
+- **文档补齐**：更新 [README.md](README.md)（新增 Docker Compose 一键启动指南、环境变量/安全说明与最新目录结构，完整保留原有 UI 截图与本地开发指引）、[docs/architecture.md](docs/architecture.md)、[docs/api.md](docs/api.md) 与 [docs/test-report.md](docs/test-report.md)。
+- **冷启动与浏览器验收结果**：
+  - `docker compose up -d --build` 一次冷启动成功，4 个服务均处于 `healthy` 状态；经 `http://127.0.0.1/healthz` 返回 `200`（`mysql=ok`、`redis=ok`），`mysql` 已自动创建 12 张表并写入本地开发管理员 `admin`，`redis` `appendonly=yes`，`/api/`、`/uploads`、`/ws` 经 Nginx 同源代理正常，`/app/uploads` 写入 `avatar` / `image` / `file` / `voice` / `thumbnails` 真实文件。
+  - 针对 `http://127.0.0.1` 运行真实浏览器验收：Playwright `chat`（2/2）、`admin`（4/4）、`admin-firefox`（2/2）与 `reconnect.e2e.mjs`（6/6 场景）全部通过；`social`（2/3 通过，第 3 个用例因 UI 重构后切换「新的朋友」再切回「添加好友」会重置搜索状态而超时，已通过独立 Playwright 脚本补跑搜索/撤销/同意/在线状态/备注/头像上传/刷新持久化全流程通过）。
+- **关键提交哈希**：`0e21401`（Docker 编排与镜像配置）、`b0e0ce4`（文档对齐更新）、本收口提交（更新 `PROGRESS.md`）。
+- **已知限制**：
+  1. `docker-compose.yml` 内置的口令与 `JWT_SECRET` 仅限本地演示使用，生产部署（`APP_ENV=production`）前须更换强口令/强密钥、修改管理员初始密码并在前置网关或 Nginx 层配置 HTTPS/WSS。
+  2. 宿主机默认监听 `80` 端口；若 `80` 被占用，可通过 `FRONTEND_PORT` 与 `CORS_ALLOWED_ORIGINS` 改绑端口。
+  3. 既有 Stage 9 用例 `frontend/e2e/social/social.spec.ts` 第 3 个用例在多次切换联系人子面板时沿用了旧版保留搜索框的假设，本次未修改业务代码放宽行为，保留原状并在报告中记录。
